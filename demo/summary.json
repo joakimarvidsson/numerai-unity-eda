@@ -1,0 +1,133 @@
+{
+  "source": "Synthetic control",
+  "horizon": 28,
+  "embargo": 7,
+  "boundary": "2022-10-14",
+  "as_of": "2023-05-19",
+  "train": {
+    "dates": 40,
+    "rows": 4800,
+    "eligible": 4200,
+    "observed_eligible": 4200,
+    "quartile_sample": 9460,
+    "binned_share": [
+      0.2,
+      0.2,
+      0.2,
+      0.2,
+      0.2
+    ],
+    "continuous_quartiles": [
+      -0.669405,
+      0.10628,
+      0.796948
+    ],
+    "metrics": {
+      "assets": {
+        "mean": 120.0,
+        "dates": 40
+      },
+      "turnover": {
+        "mean": 0.032787,
+        "dates": 39
+      },
+      "missing": {
+        "mean": 0.014583,
+        "dates": 40
+      },
+      "location": {
+        "mean": 0.068568,
+        "dates": 40
+      },
+      "central": {
+        "mean": 0.2,
+        "dates": 40
+      },
+      "binned_redundancy": {
+        "mean": 0.666667,
+        "dates": 40
+      },
+      "binned_stability": {
+        "mean": 0.808374,
+        "dates": 39
+      },
+      "continuous_redundancy": {
+        "mean": 0.836991,
+        "dates": 40
+      },
+      "continuous_stability": {
+        "mean": 0.740574,
+        "dates": 39
+      }
+    },
+    "missing_interval": [
+      0.012292,
+      0.016458
+    ]
+  },
+  "validation": {
+    "dates": 32,
+    "rows": 3360,
+    "eligible": 2835,
+    "observed_eligible": 2835,
+    "quartile_sample": 6178,
+    "binned_share": [
+      0.2,
+      0.2,
+      0.2,
+      0.2,
+      0.2
+    ],
+    "continuous_quartiles": [
+      -0.483597,
+      0.363706,
+      1.165968
+    ],
+    "metrics": {
+      "assets": {
+        "mean": 105.0,
+        "dates": 32
+      },
+      "turnover": {
+        "mean": 0.055556,
+        "dates": 31
+      },
+      "missing": {
+        "mean": 0.080655,
+        "dates": 32
+      },
+      "location": {
+        "mean": 0.318067,
+        "dates": 32
+      },
+      "central": {
+        "mean": 0.2,
+        "dates": 32
+      },
+      "binned_redundancy": {
+        "mean": 0.6875,
+        "dates": 32
+      },
+      "binned_stability": {
+        "mean": 0.813002,
+        "dates": 31
+      },
+      "continuous_redundancy": {
+        "mean": 0.861932,
+        "dates": 32
+      },
+      "continuous_stability": {
+        "mean": 0.781579,
+        "dates": 31
+      }
+    },
+    "missing_interval": [
+      0.074702,
+      0.084375
+    ]
+  },
+  "drift": {
+    "continuous_mean_change": 0.249499,
+    "binned_total_variation": 0.0
+  }
+}
