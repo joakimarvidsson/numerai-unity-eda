@@ -1,4 +1,4 @@
-name: Synthetic replication
+name: Panel diagnostics
 on: [push, pull_request]
 permissions:
   contents: read
@@ -12,4 +12,3 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked --python 3.12
       - run: uv run --locked python -m unittest -v
-      - run: uv run --locked unity.py demo && git diff --exit-code -- demo

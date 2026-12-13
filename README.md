@@ -1,43 +1,41 @@
 # Numerai Unity EDA
 
-**Can stable bins mask a changing panel?** In a 72-date synthetic experiment, both samples put exactly 20% of observations in each bin. Yet continuous-feature missingness rose from 1.46% to 8.07%, while the average number of assets fell from 120 to 105. Those changes were deliberately built into the generator.
+Compare coverage, missingness, turnover and feature stability across the training and validation periods of **Numerai Classic v6.0**. The [notebook](walkthrough.ipynb) and [CLI](unity.py) run the same analysis on local Numerai files. There is no simulated fallback. This independent project is unaffiliated with Numerai.
 
-[Read the synthetic report](demo/report.md) · [Explore the notebook](walkthrough.ipynb) · [Downloadable HTML source](demo/report.html) · [Aggregate JSON](demo/summary.json)
+## Run on Classic v6.0
 
-This independent educational project contains original analysis code and simulated observations only. These findings describe the simulation. The project is unaffiliated with Numerai.
-
-## Run the public experiment
-
-Use Python 3.12 and uv. DuckDB is the sole runtime dependency. The demo requires no credentials or market data.
+Obtain `v6.0/features.json`, `v6.0/train.parquet` and `v6.0/validation.parquet` from the same Numerai snapshot. See the [data guide](https://docs.numer.ai/numerai-tournament/data) and [Unity release](https://forum.numer.ai/t/the-unity-data-release/8367). Keep all three together outside the checkout. Use Python 3.12 and uv.
 
 ```sh
-uv sync --locked
-uv run --locked python -m unittest
-uv run --locked unity.py demo
+export NUMERAI_V6_DATA="$HOME/unity_data/v6.0"
+uv sync --locked --python 3.12
+uv run --locked python unity.py classic
 ```
 
-Open `demo/report.html` locally. The HTML includes no scripts or external resources. To run the output-free notebook, select an existing Jupyter kernel with the same Python and DuckDB versions. The CLI and the walkthrough share the same generator and analysis.
+Change the path above or pass `--data /path/to/v6.0`. The command prints a private output directory. Open `report.html` there, or inspect `report.md` and `summary.json`. For Jupyter, set the variable before launching it and select a kernel with the locked DuckDB version. Keep executed notebooks, data and results private. Review [Numerai's terms](https://numer.ai/terms) before sharing any derived material.
 
-## Why inspect two feature families?
+The default projection is fixed so that file order cannot change the study.
 
-Numerai introduced [Unity](https://forum.numer.ai/t/the-unity-data-release/8367) as Classic v6 and Signals v3.1. The [official data guide](https://docs.numer.ai/numerai-tournament/data) describes 1,017 binned features and 22 original numeric Signals features. An unavailable feature on a date can be encoded by the central bin, so counting literal nulls alone will miss some gaps. The proportion at the midpoint by itself cannot identify why an observation received that value.
+| Role | Fields |
+| --- | --- |
+| Binned | `feature_intelligence_1`, `feature_intelligence_41` |
+| Continuous | `feature_adv_20d_factor`, `feature_beta_factor` |
+| Label availability only | `target_raw_return_20` |
 
-The local example follows the **Classic v6.0** date and ticker convention. The [tournament roadmap](https://forum.numer.ai/t/the-tournament-roadmap/8377) describes how availability changes. Do not mix files from the two tournaments. Check the current catalogue, selected fields and [terms](https://numer.ai/terms) before using any data.
+The reader checks these names against the metadata and requires numeric columns. It selects only `train` and `validation` rows from their respective files. It counts and excludes `test` rows before inferring the first and last validation dates. The last validation date serves as the default observation cutoff. An explicit `--as-of` must cover every included date. The default 28 calendar days plus a seven-day embargo approximate label availability. Override with `--horizon-days` and `--embargo-days` as needed. These dates do not prove when labels were released.
 
-## Analyze your own authorized files privately
+The JSON records the file fingerprints, selected fields, windows and excluded count. Both files are hashed twice and the projected rows sorted, so allow time and temporary disk space. An identical rerun checks the existing reports and leaves them in place. If a file differs, preserve your edits and move the old output directory before rerunning.
 
-Obtain `train.parquet`, `validation.parquet` and the field definitions from the official source. Choose a target, two binned features and two continuous features using the metadata before inspecting results. This small projection illustrates the diagnostic method and cannot characterize all features. Keep input files outside this checkout.
+## Custom local projection
 
-Set the shell variables below using your own local directory, actual column names, first validation date, analysis cutoff, outcome horizon and embargo. Use ISO dates and integer calendar days. Include a conservative allowance for trading holidays, release delays and other uncertainties. Verify the actual label calendar separately.
+For a different selection, supply the names, first validation date, observation cutoff and calendar windows explicitly. Custom files without `data_type` must already be split. With that column present, only rows matching the requested split are included. This mode records a field fingerprint, so keep your own record of the selection.
 
 ```sh
-uv run --locked unity.py local --data "$DATA" \
+uv run --locked python unity.py local --data "$NUMERAI_V6_DATA" \
   --target "$TARGET" --binned "$BIN_A" "$BIN_B" \
   --continuous "$RAW_A" "$RAW_B" --boundary "$FIRST_VALIDATION_DATE" \
   --as-of "$CUTOFF" --horizon-days "$HORIZON_DAYS" --embargo-days "$EMBARGO_DAYS"
 ```
-
-The CLI validates selected fields and rejects duplicate ticker/date pairs. It streams ordered, projected rows from local Parquet and checks file hashes before and after analysis. Sorting can require temporary disk space. Reports go to an ignored `.private/` directory keyed by the results. They include file and field-selection fingerprints. Keep your variable values in your own private run record. Use a fresh working directory for a repeat run. Never publish local inputs, outputs, derivatives or notebook execution state without verifying rights. No claim of live-data compatibility has been validated with proprietary inputs.
 
 ## Interpret the measures
 
@@ -53,6 +51,12 @@ The CLI validates selected fields and rejects duplicate ticker/date pairs. It st
 
 Both correlation measures use average ranks for ties and pairwise complete observations. Constant columns and pairs with fewer than 20 observations contribute no estimate. Reported date counts expose those exclusions. Each split must contain at least eight dates and at least 20 assets per date. A single snapshot cannot establish what data was known at an earlier date.
 
-## Reproduce the control
+A central bin can represent an unavailable feature. Its share cannot identify the cause. The two pooled factors can move in opposite directions, and these four features cannot represent the entire dataset.
 
-Seed 709 generates persistent asset effects, rotating membership and weekly observations. The second split changes pool size, turnover, the null probability and one continuous column's location. The final two dates have absent labels. The synthetic labels are availability markers. This design tests whether diagnostics respond to known changes without using a financial prediction model.
+## Verification and follow-up plan
+
+Run `uv run --locked python -m unittest -v`. CI uses small generated test fixtures only. It needs no credentials. To verify a new snapshot privately, compare split counts and date ranges against independent queries grouped by `data_type`, then check that the notebook and CLI summaries agree.
+
+1. **Separate feature effects.** Report per-column distributions, missingness and drift alongside the pooled statistics. Add a common-ticker comparison and test opposite shifts that cancel in the pooled mean, a fully missing column and a changing universe.
+2. **Verify label timing.** Support a snapshot-specific availability calendar keyed by target and observation date. Mark unmatched dates unknown. Test holidays, delayed publication and labels released exactly at the split boundary before using counts in model evaluation.
+3. **Broaden coverage.** Add a metadata-driven scan in bounded batches. Separate categorical fields and flag dates where every value is central. Compare batch results with a single-column reference, and measure memory and runtime on a full snapshot.

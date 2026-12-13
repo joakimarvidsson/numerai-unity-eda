@@ -6,10 +6,6 @@
 !unity.py
 !test_unity.py
 !walkthrough.ipynb
-!demo/
-!demo/report.md
-!demo/report.html
-!demo/summary.json
 !.github/
 !.github/workflows/
 !.github/workflows/ci.yml

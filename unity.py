@@ -1,9 +1,10 @@
-"""Date-weighted exploratory diagnostics for local Unity-like panels."""
+"""Date-weighted exploratory diagnostics for Numerai Classic v6.0 panels."""
 
 import argparse
 import hashlib
 import json
 import math
+import os
 import random
 import re
 import statistics as stats
@@ -12,6 +13,7 @@ from datetime import date, timedelta
 from html import escape
 from itertools import groupby
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, cast
 
 import duckdb
@@ -21,27 +23,14 @@ MIN_ROWS = 20
 MIN_DATES = 8
 
 
-def synthetic() -> Iterator[Row]:
-    rng = random.Random(709)
-    latent = [rng.gauss(0, 1) for _ in range(400)]
-    for i in range(72):
-        day = date(2022, 1, 7) + timedelta(weeks=i)
-        shock = i >= 40
-        start = 2 * i + (i - 40 if shock else 0)
-        for j in range(start, start + (105 if shock else 120)):
-            raw = latent[j] + rng.gauss(0, 0.35)
-            label = 0.5 if i < 70 else None
-            b = float((j + i // 4) % 5)
-            a = None if rng.random() < (0.16 if shock else 0.03) else raw + (0.65 if shock else 0)
-            yield (
-                day,
-                f"sim{j}",
-                label,
-                b,
-                (b if j % 3 else float(j % 5)),
-                a,
-                raw + rng.gauss(0, 0.6),
-            )
+SPLITS = ("train", "validation")
+V6_FIELDS = [
+    "target_raw_return_20",
+    "feature_intelligence_1",
+    "feature_intelligence_41",
+    "feature_adv_20d_factor",
+    "feature_beta_factor",
+]
 
 
 def sha(path: Path) -> str:
@@ -49,10 +38,14 @@ def sha(path: Path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def projection(db: duckdb.DuckDBPyConnection, path: Path, fields: list[str]) -> Iterator[Row]:
+def projection(
+    db: duckdb.DuckDBPyConnection, path: Path, fields: list[str], split: str | None = None
+) -> Iterator[Row]:
     if len(fields) != 5 or len(set(fields)) != 5:
         raise ValueError("Select one target and four distinct features")
     for i, col in enumerate(fields):
+        if i == 0 and col == "target":
+            continue
         if not re.fullmatch(("feature_" if i else "target_") + r"[a-zA-Z0-9_]+", col):
             raise ValueError("Expected target_ and feature_ column names")
     absolute = path.resolve(strict=True)
@@ -66,6 +59,11 @@ def projection(db: duckdb.DuckDBPyConnection, path: Path, fields: list[str]) -> 
     for col in fields:
         if not re.fullmatch("U?(TINYINT|SMALLINT|INTEGER|BIGINT)|DOUBLE|FLOAT", types[col]):
             raise ValueError("Expected numeric target and features")
+    if split is not None:
+        if split not in SPLITS:
+            raise ValueError("Invalid split")
+        if "data_type" in table.columns:
+            table = table.filter(f"data_type = '{split}'")
     table.create_view("source_panel", replace=True)
     sql = ", ".join(f'CAST("{c}" AS DOUBLE)' for c in fields)
     cursor = db.execute(
@@ -79,7 +77,7 @@ def ranks(values: list[float]) -> list[float]:
     out = [0.0] * len(values)
     start = 0
     for _, ids in groupby(
-        sorted(range(len(values)), key=values.__getitem__), key=values.__getitem__
+        sorted(range(len(values)), key=lambda i: values[i]), key=lambda i: values[i]
     ):
         group = list(ids)
         # The ordinal positions of ties are consecutive in sorted order.
@@ -175,13 +173,13 @@ def summarize(
         )
         for family, i in (("binned", 3), ("continuous", 5)):
             entry[f"{family}_redundancy"] = rho(
-                [cast(float | None, r[i]) for r in current.values()],
-                [cast(float | None, r[i + 1]) for r in current.values()],
+                [r[i] for r in current.values()],
+                [r[i + 1] for r in current.values()],
             )
             entry[f"{family}_stability"] = mean(
                 rho(
-                    [cast(float | None, current[k][j]) for k in common],
-                    [cast(float | None, previous[k][j]) for k in common],
+                    [current[k][j] for k in common],
+                    [previous[k][j] for k in common],
                 )
                 for j in (i, i + 1)
             )
@@ -192,7 +190,7 @@ def summarize(
 
     def metric(key: str) -> dict[str, Any]:
         xs = [v for r in history if (v := r[key]) is not None]
-        return {"mean": round(stats.fmean(xs), 6) if xs else None, "dates": len(xs)}
+        return {"mean": stats.fmean(xs) if xs else None, "dates": len(xs)}
 
     return dict(
         dates=len(dates),
@@ -200,7 +198,7 @@ def summarize(
         eligible=eligible,
         observed_eligible=mature,
         quartile_sample=len(raw_values),
-        binned_share=[round(x / sum(counts), 6) for x in counts],
+        binned_share=[x / sum(counts) for x in counts],
         continuous_quartiles=[round(x, 6) for x in stats.quantiles(raw_values, method="inclusive")]
         if len(raw_values) >= 2
         else None,
@@ -212,40 +210,80 @@ def summarize(
 def difference(train: dict[str, Any], validation: dict[str, Any]) -> dict[str, Any]:
     a, b = [x["metrics"]["location"]["mean"] for x in (train, validation)]
     return dict(
-        continuous_mean_change=None if a is None or b is None else round(b - a, 6),
-        binned_total_variation=round(
+        continuous_mean_change=None if a is None or b is None else b - a,
+        binned_total_variation=(
             0.5
             * sum(
                 abs(x - y)
                 for x, y in zip(train["binned_share"], validation["binned_share"], strict=True)
-            ),
-            6,
+            )
         ),
     )
 
 
-def demo() -> dict[str, Any]:
-    boundary = date(2022, 1, 7) + timedelta(weeks=40)
-    end = date(2022, 1, 7) + timedelta(weeks=71)
-    rows = list(synthetic())
-    result: dict[str, Any] = {
-        "source": "Synthetic control",
-        "horizon": 28,
-        "embargo": 7,
-        "boundary": str(boundary),
-        "as_of": str(end),
+def analyze(
+    folder: Path,
+    fields: list[str] | None = None,
+    boundary: date | None = None,
+    as_of: date | None = None,
+    horizon: int = 28,
+    embargo: int = 7,
+) -> dict[str, Any]:
+    """Use Classic v6.0 metadata by default, or accept an explicit local projection."""
+    classic = fields is None
+    data: dict[str, Any] = {
+        "source": "Numerai Classic v6.0" if classic else "Private local input",
+        "horizon": horizon,
+        "embargo": embargo,
     }
-    for split in ("train", "validation"):
-        result[split] = summarize(
-            (r for r in rows if (r[0] < boundary) == (split == "train")),
-            split,
-            boundary,
-            end,
-            28,
-            7,
-        )
-    result["drift"] = difference(result["train"], result["validation"])
-    return result
+    if fields is None:
+        fields = V6_FIELDS
+        raw = (folder / "features.json").read_bytes()
+        meta = json.loads(raw)
+        sets = meta["feature_sets"]
+        if (
+            fields[0] not in meta["targets"]
+            or not set(fields[1:3]) <= set(sets["all"]) - set(sets["signals"])
+            or not set(fields[3:]) <= set(sets["signals"])
+        ):
+            raise ValueError("Expected Classic v6.0 target and feature families")
+        data["metadata_sha256"] = hashlib.sha256(raw).hexdigest()
+        data["fields"] = fields
+    data["fields_sha256"] = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+    paths = {name: folder / f"{name}.parquet" for name in SPLITS}
+    hashes = {name: sha(path) for name, path in paths.items()}
+    with duckdb.connect(
+        config={"threads": 1, "memory_limit": "1GB", "allow_unsigned_extensions": False}
+    ) as db:
+        if classic:
+            for name, path in paths.items():
+                table = db.read_parquet(str(path.resolve(strict=True)))
+                if "data_type" not in table.columns:
+                    raise ValueError("Classic v6.0 requires data_type")
+                counts = dict(table.aggregate("data_type, count(*)").fetchall())
+                allowed = {"validation", "test"} if name == "validation" else {"train"}
+                if name not in counts or set(counts) - allowed:
+                    raise ValueError(f"Unexpected data_type in {name} file")
+                if name == "validation":
+                    data["excluded_test_rows"] = counts.get("test", 0)
+                    boundary, last = (
+                        table.filter("data_type = 'validation'")
+                        .aggregate("min(date::date), max(date::date)")
+                        .fetchall()[0]
+                    )
+                    if as_of is None:
+                        as_of = last
+        if boundary is None or as_of is None:
+            raise ValueError("Missing split dates")
+        data.update(boundary=str(boundary), as_of=str(as_of))
+        for name, path in paths.items():
+            rows = projection(db, path, fields, name)
+            data[name] = summarize(rows, name, boundary, as_of, horizon, embargo)
+            if sha(path) != hashes[name]:
+                raise ValueError("Dataset changed while reading")
+            data[name]["sha256"] = hashes[name]
+    data["drift"] = difference(data["train"], data["validation"])
+    return data
 
 
 def render(data: dict[str, Any], out: Path) -> None:
@@ -291,15 +329,13 @@ def render(data: dict[str, Any], out: Path) -> None:
     change = data["drift"]
     summary = (
         f"Binned total variation was {show(change['binned_total_variation'])}. "
-        f"The date-weighted continuous mean changed by {show(change['continuous_mean_change'])}. "
+        f"The pooled date-weighted continuous mean changed by {show(change['continuous_mean_change'])}. "
         "Changes can reflect different assets, missing observations or shifts in the values themselves."
     )
-    notice = (
-        "Generated example only. No Numerai observations or performance estimates."
-        if data["source"] == "Synthetic control"
-        else "Private local analysis. Do not redistribute this output."
-    )
+    notice = "Private local analysis. Do not redistribute this output."
     setup = f"Validation starts {data['boundary']}. Observation cutoff {data['as_of']}. Calendar horizon {data['horizon']} days plus {data['embargo']} days of embargo."
+    if "excluded_test_rows" in data:
+        setup += f" Excluded {data['excluded_test_rows']:,} test rows."
     note = "Two columns per family. Redundancy compares columns within each date. Stability compares matching assets across consecutive dates. Both use tie-aware ranks. Label eligibility is a user-defined calendar approximation. No predictive associations are computed."
     md = [
         f"# {title}",
@@ -344,8 +380,11 @@ div{{overflow:auto}}p{{max-width:72ch}}caption{{padding:1rem;font-weight:bold}}
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="command", required=True)
-    sample = modes.add_parser("demo")
-    sample.add_argument("--out", type=Path, default=Path("demo"))
+    classic = modes.add_parser("classic", help="Analyze Numerai Classic v6.0")
+    classic.add_argument("--data", type=Path, default=os.getenv("NUMERAI_V6_DATA"))
+    classic.add_argument("--as-of", type=date.fromisoformat)
+    classic.add_argument("--horizon-days", type=int, default=28)
+    classic.add_argument("--embargo-days", type=int, default=7)
     local = modes.add_parser("local")
     local.add_argument("--data", type=Path, required=True)
     local.add_argument("--binned", nargs=2, required=True)
@@ -356,36 +395,35 @@ def main() -> None:
     local.add_argument("--horizon-days", type=int, required=True)
     local.add_argument("--embargo-days", type=int, required=True)
     args = parser.parse_args()
-    if args.command == "demo":
-        render(demo(), args.out)
-        return
-    fields = [args.target, *args.binned, *args.continuous]
-    data: dict[str, Any] = {
-        "source": "Private local input",
-        "boundary": str(args.boundary),
-        "as_of": str(args.as_of),
-        "horizon": args.horizon_days,
-        "embargo": args.embargo_days,
-        "fields_sha256": hashlib.sha256(json.dumps(fields).encode()).hexdigest(),
-    }
-    with duckdb.connect(
-        config={"threads": 1, "memory_limit": "1GB", "allow_unsigned_extensions": False}
-    ) as db:
-        for split in ("train", "validation"):
-            path = args.data / (split + ".parquet")
-            checksum = sha(path)
-            rows = projection(db, path, fields)
-            data[split] = summarize(
-                rows, split, args.boundary, args.as_of, args.horizon_days, args.embargo_days
-            )
-            if sha(path) != checksum:
-                raise ValueError("Dataset changed while reading")
-            data[split]["sha256"] = checksum
-    data["drift"] = difference(data["train"], data["validation"])
+    if args.data is None:
+        parser.error("Provide --data or set NUMERAI_V6_DATA to your Classic v6.0 directory")
+    custom = args.command == "local"
+    data = analyze(
+        args.data.expanduser(),
+        [args.target, *args.binned, *args.continuous] if custom else None,
+        args.boundary if custom else None,
+        args.as_of,
+        args.horizon_days,
+        args.embargo_days,
+    )
     out = Path(".private") / hashlib.sha256(json.dumps(data).encode()).hexdigest()[:16]
-    if Path(".private").is_symlink() or out.is_symlink() or out.exists():
-        raise FileExistsError("Choose a fresh working directory for this snapshot")
-    render(data, out)
+    if out.parent.is_symlink() or out.is_symlink():
+        raise FileExistsError("Refusing symlinked output")
+    out.parent.mkdir(mode=0o700, exist_ok=True)
+    with TemporaryDirectory(dir=out.parent) as scratch:
+        stage = Path(scratch) / "report"
+        render(data, stage)
+        if out.exists():
+            for file in stage.iterdir():
+                existing = out / file.name
+                if (
+                    existing.is_symlink()
+                    or not existing.is_file()
+                    or file.read_bytes() != existing.read_bytes()
+                ):
+                    raise FileExistsError("Existing report differs or is incomplete")
+        else:
+            stage.rename(out)
     print(out)
 
 
