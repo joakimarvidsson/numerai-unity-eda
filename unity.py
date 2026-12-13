@@ -1,6 +1,7 @@
 """Date-weighted exploratory diagnostics for Numerai Classic v6.0 panels."""
 
 import argparse
+import csv
 import hashlib
 import json
 import math
@@ -17,6 +18,9 @@ from tempfile import TemporaryDirectory
 from typing import Any, cast
 
 import duckdb
+
+from availability import eligibility, load_calendar
+from profiles import scan
 
 Row = tuple[date, str, float | None, float | None, float | None, float | None, float | None]
 MIN_ROWS = 20
@@ -118,9 +122,20 @@ def interval(series: list[float]) -> list[float] | None:
 
 
 def summarize(
-    rows: Iterable[Row], split: str, boundary: date, as_of: date, horizon: int, embargo: int
+    rows: Iterable[Row],
+    split: str,
+    boundary: date,
+    as_of: date,
+    horizon: int | None,
+    embargo: int,
+    calendar: dict[date, date] | None = None,
 ) -> dict[str, Any]:
-    if split not in ("train", "validation") or boundary >= as_of or horizon < 1 or embargo < 0:
+    if (
+        split not in ("train", "validation")
+        or boundary >= as_of
+        or (horizon is not None and horizon < 1)
+        or embargo < 0
+    ):
         raise ValueError("Invalid split or calendar windows")
     previous: dict[str, Row] = {}
     dates: list[date] = []
@@ -129,6 +144,7 @@ def summarize(
     raw_values: list[float] = []
     observed = 0
     rng = random.Random(215)
+    unknown = present = 0
     total = mature = eligible = 0
     for day, batch in groupby(rows, key=lambda r: r[0]):
         if not isinstance(day, date) or (dates and day <= dates[-1]):
@@ -152,10 +168,21 @@ def summarize(
         if n < MIN_ROWS:
             raise ValueError("Too few rows for a date")
         total += n
-        end = day + timedelta(days=horizon + embargo)
-        if end < boundary if split == "train" else end <= as_of:
+        labels = sum(r[2] is not None for r in current.values())
+        present += labels
+        training = split == "train"
+        if horizon is None:
+            status = eligibility(
+                day, calendar or {}, boundary if training else as_of, embargo, training
+            )
+        else:
+            end = day + timedelta(days=horizon + embargo)
+            status = end < boundary if training else end <= as_of
+        if status is None:
+            unknown += n
+        elif status:
             eligible += n
-            mature += sum(r[2] is not None for r in current.values())
+            mature += labels
         raw = [v for r in current.values() for v in r[5:] if v is not None]
         for value in raw:
             observed += 1
@@ -196,6 +223,8 @@ def summarize(
         dates=len(dates),
         rows=total,
         eligible=eligible,
+        unknown_timing=unknown,
+        observed_labels=present,
         observed_eligible=mature,
         quartile_sample=len(raw_values),
         binned_share=[x / sum(counts) for x in counts],
@@ -226,8 +255,10 @@ def analyze(
     fields: list[str] | None = None,
     boundary: date | None = None,
     as_of: date | None = None,
-    horizon: int = 28,
-    embargo: int = 7,
+    horizon: int | None = None,
+    embargo: int = 0,
+    calendar_path: Path | None = None,
+    batch_size: int = 32,
 ) -> dict[str, Any]:
     """Use Classic v6.0 metadata by default, or accept an explicit local projection."""
     classic = fields is None
@@ -249,12 +280,26 @@ def analyze(
             raise ValueError("Expected Classic v6.0 target and feature families")
         data["metadata_sha256"] = hashlib.sha256(raw).hexdigest()
         data["fields"] = fields
+    else:
+        sets = {"all": fields[1:], "signals": fields[3:]}
     data["fields_sha256"] = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
     paths = {name: folder / f"{name}.parquet" for name in SPLITS}
     hashes = {name: sha(path) for name, path in paths.items()}
+    calendar = {}
+    if calendar_path is not None:
+        if horizon is not None:
+            raise ValueError("Choose either a publication calendar or a horizon estimate")
+        data["calendar_sha256"] = sha(calendar_path)
+        calendar = load_calendar(calendar_path, fields[0], hashes)
+        if sha(calendar_path) != data["calendar_sha256"]:
+            raise ValueError("Calendar changed while reading")
+    data["timing"] = (
+        "estimate" if horizon is not None else ("calendar" if calendar_path else "unknown")
+    )
     with duckdb.connect(
-        config={"threads": 1, "memory_limit": "1GB", "allow_unsigned_extensions": False}
+        config={"threads": 4, "memory_limit": "2GB", "allow_unsigned_extensions": False}
     ) as db:
+        panels = {}
         if classic:
             for name, path in paths.items():
                 table = db.read_parquet(str(path.resolve(strict=True)))
@@ -277,8 +322,22 @@ def analyze(
             raise ValueError("Missing split dates")
         data.update(boundary=str(boundary), as_of=str(as_of))
         for name, path in paths.items():
+            table = db.read_parquet(str(path.resolve(strict=True)))
+            panels[name] = (
+                table.filter(f"data_type = '{name}'") if "data_type" in table.columns else table
+            )
             rows = projection(db, path, fields, name)
-            data[name] = summarize(rows, name, boundary, as_of, horizon, embargo)
+            data[name] = summarize(rows, name, boundary, as_of, horizon, embargo, calendar)
+        profiles = scan(db, panels, sets["all"], sets["signals"], batch_size)
+        if not classic:
+            profiles["features"] = {
+                key: profiles["features"][f]
+                for key, f in zip(
+                    ("bin_1", "bin_2", "continuous_1", "continuous_2"), fields[1:], strict=True
+                )
+            }
+        data.update(profiles)
+        for name, path in paths.items():
             if sha(path) != hashes[name]:
                 raise ValueError("Dataset changed while reading")
             data[name]["sha256"] = hashes[name]
@@ -307,8 +366,10 @@ def render(data: dict[str, Any], out: Path) -> None:
             ("Dates", "dates"),
             ("Rows", "rows"),
             ("Quartile sample", "quartile_sample"),
-            ("Mature and observed", "observed_eligible"),
-            ("Mature by calendar rule", "eligible"),
+            ("Observed in snapshot", "observed_labels"),
+            ("Unknown publication timing", "unknown_timing"),
+            ("Eligible and observed", "observed_eligible"),
+            ("Eligible by timing rule", "eligible"),
         ]
     ]
     for key in train["metrics"]:
@@ -333,10 +394,16 @@ def render(data: dict[str, Any], out: Path) -> None:
         "Changes can reflect different assets, missing observations or shifts in the values themselves."
     )
     notice = "Private local analysis. Do not redistribute this output."
-    setup = f"Validation starts {data['boundary']}. Observation cutoff {data['as_of']}. Calendar horizon {data['horizon']} days plus {data['embargo']} days of embargo."
+    setup = f"Validation starts {data['boundary']}. Observation cutoff {data['as_of']}. Timing rule: {data['timing']}. Embargo: {data['embargo']} days."
+    if data["horizon"] is not None:
+        setup += f" Estimated horizon: {data['horizon']} calendar days."
+    if data["timing"] == "unknown":
+        setup += (
+            " No publication calendar was provided. Zero eligible rows means timing is unverified."
+        )
     if "excluded_test_rows" in data:
         setup += f" Excluded {data['excluded_test_rows']:,} test rows."
-    note = "Two columns per family. Redundancy compares columns within each date. Stability compares matching assets across consecutive dates. Both use tie-aware ranks. Label eligibility is a user-defined calendar approximation. No predictive associations are computed."
+    note = "The pooled table uses two columns per family. Redundancy compares columns within each date. Stability compares matching assets across consecutive dates. Both use tie-aware ranks. Unknown timing is excluded from eligibility. Observed labels alone do not establish historical availability. No predictive associations are computed."
     md = [
         f"# {title}",
         f"**{data['source']}** · {notice}",
@@ -352,6 +419,58 @@ def render(data: dict[str, Any], out: Path) -> None:
         f'<tr><th scope="row">{escape(k)}</th><td>{escape(a)}</td><td>{escape(b)}</td></tr>'
         for k, a, b in rows
     )
+    features = data["features"]
+    coverage = (
+        f"{len(features):,} features. {data['common_tickers']:,} tickers appear in both periods. "
+        "Changes are validation minus train. Shared means restrict both samples to those tickers. "
+        "TV measures total variation in bin or country shares. Central dates have every row in bin 2."
+    )
+    flagged = [sum(bool(p[s].get("all_central_dates")) for p in features.values()) for s in SPLITS]
+    coverage += (
+        f" At least one such date occurred for {flagged[0]:,} training features and "
+        f"{flagged[1]:,} validation features. This alone does not prove missingness."
+    )
+    columns = [
+        "Feature",
+        "Family",
+        "Train missing",
+        "Validation missing",
+        "Mean change",
+        "Shared mean change",
+        "TV",
+        "Central dates (train / validation)",
+    ]
+    feature_rows = []
+    for name, profile in sorted(features.items(), key=lambda pair: pair[1]["family"] == "binned"):
+        a, b = profile["train"], profile["validation"]
+        drift = profile["change"]
+        central = (
+            f"{len(a['all_central_dates'])} / {len(b['all_central_dates'])}"
+            if "all_central_dates" in a
+            else "—"
+        )
+        feature_rows.append(
+            [
+                name,
+                profile["family"],
+                show(a["missing"], True),
+                show(b["missing"], True),
+                show(drift.get("mean")),
+                show(drift.get("common_mean")),
+                show(drift.get("total_variation")),
+                central,
+            ]
+        )
+    md.extend(
+        ["## Feature profiles", coverage, "See features.csv and summary.json for the full results."]
+    )
+    feature_table = "<tr>" + "".join(f'<th scope="col">{h}</th>' for h in columns) + "</tr>"
+    feature_body = "".join(
+        f'<tr><th scope="row">{escape(row[0])}</th>'
+        + "".join(f"<td>{escape(v)}</td>" for v in row[1:])
+        + "</tr>"
+        for row in feature_rows
+    )
     bars = ""
     for name, s in [("Train", train), ("Validation", valid)]:
         value = s["metrics"]["missing"]["mean"]
@@ -363,12 +482,56 @@ body{{max-width:960px;margin:3rem auto;padding:0 5%;font:17px/1.55 system-ui;col
 header{{color:#00635b;font-weight:bold}} h1{{font-size:clamp(2rem,5vw,4rem);letter-spacing:-.045em;line-height:1.1}}
 aside{{padding:1rem 1.4rem;background:#153e45;color:white;border-radius:1rem}}
 meter{{width:100%;height:1.3rem}} table{{width:100%;border-collapse:collapse;font-size:1rem}} th,td{{padding:.8rem;border-bottom:1px solid #bacac6;text-align:left}}thead{{background:#dcebe5}}
-div{{overflow:auto}}p{{max-width:72ch}}caption{{padding:1rem;font-weight:bold}}
+div{{overflow:auto}}.profiles{{max-height:75vh}}.profiles thead{{position:sticky;top:0}}
+.profiles table{{font-size:.88rem;font-variant-numeric:tabular-nums}}.profiles tbody tr:hover{{background:#e7f1ed}}
+.profiles th[scope="row"]{{overflow-wrap:anywhere;min-width:14rem}}p{{max-width:72ch}}caption{{padding:1rem;font-weight:bold}}
 </style><main><header>{escape(data["source"])} / {notice}</header><h1>{title}</h1>
 <p>{setup}</p><p>{summary}</p><aside><h2>Missing continuous values</h2>{bars}</aside>
 <div tabindex="0" role="region" aria-label="Split comparison"><table><caption>Inputs and date-level estimates</caption><thead><tr><th>Diagnostic</th><th>Train</th><th>Validation</th></tr></thead>
-<tbody>{table}</tbody></table></div><p>{note}</p></main></html>"""
+<tbody>{table}</tbody></table></div><p>{note}</p>
+<h2>Feature profiles</h2><p>{coverage}</p>
+<div class="profiles" tabindex="0" role="region" aria-label="Feature comparisons">
+<table><thead>{feature_table}</thead><tbody>{feature_body}</tbody></table></div></main></html>"""
     out.mkdir(parents=True, exist_ok=True)
+    with (out / "features.csv").open("w", newline="", encoding="utf-8") as stream:
+        keys = [
+            "observed",
+            "missing",
+            "mean",
+            "common_observed",
+            "common_missing",
+            "common_mean",
+            "quartiles",
+            "distribution",
+            "all_central_dates",
+        ]
+        changes = [
+            "mean",
+            "common_mean",
+            "missing",
+            "common_missing",
+            "total_variation",
+            "common_total_variation",
+        ]
+        writer = csv.writer(stream)
+        writer.writerow(
+            [
+                "feature",
+                "family",
+                *(f"{s}_{k}" for s in SPLITS for k in keys),
+                *(f"change_{k}" for k in changes),
+            ]
+        )
+        for name, record in features.items():
+            values = [record[s].get(k) for s in SPLITS for k in keys]
+            writer.writerow(
+                [
+                    name,
+                    record["family"],
+                    *(json.dumps(v) if isinstance(v, (list, dict)) else v for v in values),
+                    *(record["change"].get(k) for k in changes),
+                ]
+            )
     for filename, body in [
         ("report.md", "\n\n".join(md)),
         ("summary.json", json.dumps(data, indent=2, allow_nan=False)),
@@ -383,8 +546,7 @@ def main() -> None:
     classic = modes.add_parser("classic", help="Analyze Numerai Classic v6.0")
     classic.add_argument("--data", type=Path, default=os.getenv("NUMERAI_V6_DATA"))
     classic.add_argument("--as-of", type=date.fromisoformat)
-    classic.add_argument("--horizon-days", type=int, default=28)
-    classic.add_argument("--embargo-days", type=int, default=7)
+    classic.add_argument("--batch-size", type=int, default=32)
     local = modes.add_parser("local")
     local.add_argument("--data", type=Path, required=True)
     local.add_argument("--binned", nargs=2, required=True)
@@ -392,8 +554,11 @@ def main() -> None:
     local.add_argument("--target", required=True)
     local.add_argument("--boundary", type=date.fromisoformat, required=True)
     local.add_argument("--as-of", type=date.fromisoformat, required=True)
-    local.add_argument("--horizon-days", type=int, required=True)
-    local.add_argument("--embargo-days", type=int, required=True)
+    for mode in (classic, local):
+        timing = mode.add_mutually_exclusive_group()
+        timing.add_argument("--calendar", type=Path, default=None)
+        timing.add_argument("--horizon-days", type=int)
+        mode.add_argument("--embargo-days", type=int, default=0)
     args = parser.parse_args()
     if args.data is None:
         parser.error("Provide --data or set NUMERAI_V6_DATA to your Classic v6.0 directory")
@@ -405,6 +570,8 @@ def main() -> None:
         args.as_of,
         args.horizon_days,
         args.embargo_days,
+        args.calendar,
+        getattr(args, "batch_size", 32),
     )
     out = Path(".private") / hashlib.sha256(json.dumps(data).encode()).hexdigest()[:16]
     if out.parent.is_symlink() or out.is_symlink():

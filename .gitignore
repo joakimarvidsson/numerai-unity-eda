@@ -9,3 +9,7 @@
 !.github/
 !.github/workflows/
 !.github/workflows/ci.yml
+!availability.py
+!test_availability.py
+!profiles.py
+!test_profiles.py

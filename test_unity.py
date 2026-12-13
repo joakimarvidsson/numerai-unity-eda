@@ -1,3 +1,4 @@
+import csv
 import json
 import os
 import random
@@ -144,6 +145,12 @@ class Panel(unittest.TestCase):
             with patch("sys.argv", ["unity.py", "classic", "--data", "."]):
                 main()
             data = json.loads(next(Path(".private").glob("*/summary.json")).read_text())
+            output = next(Path(".private").iterdir())
+            with (output / "features.csv").open() as file:
+                profiles = list(csv.DictReader(file))
+            self.assertEqual([r["feature"] for r in profiles], V6_FIELDS[1:])
+            self.assertEqual(float(profiles[-1]["validation_missing"]), 3 / 24)
+            self.assertIn("No publication calendar", (output / "report.html").read_text())
             self.assertEqual(data["excluded_test_rows"], 24)
             self.assertEqual(data["validation"]["rows"], 192)
             self.assertEqual(data["boundary"], str(SPLIT))
@@ -152,11 +159,30 @@ class Panel(unittest.TestCase):
             self.assertAlmostEqual(sum(data["train"]["binned_share"]), 1)
             self.assertAlmostEqual(data["validation"]["metrics"]["missing"]["mean"], 3 / 48)
             scope = {}
-            with patch.dict(os.environ, {"NUMERAI_V6_DATA": folder}):
+            with patch.dict(os.environ, {"NUMERAI_V6_DATA": folder, "NUMERAI_V6_CALENDAR": ""}):
                 for cell in notebook["cells"]:
                     if cell["cell_type"] == "code":
                         exec("".join(cell["source"]), scope)
             self.assertEqual(scope["summary"], data)
+            self.assertEqual(data["train"]["unknown_timing"], 192)
+            self.assertEqual(data["validation"]["observed_labels"], 192)
+            self.assertEqual(data["train"]["eligible"], 0)
+            calendar = Path("dates.json")
+            calendar.write_text(
+                json.dumps(
+                    {
+                        "target": target,
+                        "source": "Test release log",
+                        "sha256": {s: data[s]["sha256"] for s in ("train", "validation")},
+                        "available_on": {str(FIRST): str(SPLIT), str(SPLIT): data["as_of"]},
+                    }
+                )
+            )
+            timed = analyze(Path("."), calendar_path=calendar)
+            self.assertEqual(timed["train"]["eligible"], 0)
+            self.assertEqual(timed["train"]["unknown_timing"], 168)
+            self.assertEqual(timed["validation"]["observed_eligible"], 24)
+            self.assertEqual(timed["validation"]["unknown_timing"], 168)
             metadata.unlink()
             with self.assertRaises(FileNotFoundError):
                 analyze(Path("."))

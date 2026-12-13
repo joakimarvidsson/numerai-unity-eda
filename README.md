@@ -12,9 +12,23 @@ uv sync --locked --python 3.12
 uv run --locked python unity.py classic
 ```
 
-Change the path above or pass `--data /path/to/v6.0`. The command prints a private output directory. Open `report.html` there, or inspect `report.md` and `summary.json`. For Jupyter, set the variable before launching it and select a kernel with the locked DuckDB version. Keep executed notebooks, data and results private. Review [Numerai's terms](https://numer.ai/terms) before sharing any derived material.
+Change the path above or pass `--data /path/to/v6.0`. The command prints a private output directory. Open `report.html` there, use `features.csv` for sorting, or inspect `report.md` and `summary.json`. For Jupyter, set the variable before launching it and select a kernel with the locked DuckDB version. Keep executed notebooks, data and results private. Review [Numerai's terms](https://numer.ai/terms) before sharing any derived material.
 
-The default projection is fixed so that file order cannot change the study.
+## Feature coverage
+
+The Classic command scans every column in `feature_sets.all`. It groups numeric Signals features separately from the binned columns and treats `feature_country` as categorical. Use `--batch-size 16` to reduce the default width of 32 numeric columns. The accepted range is 1–64. DuckDB uses up to four threads with a 2 GB buffer limit. The process can also use memory outside this buffer and temporary disk space.
+
+Each row of `features.csv` corresponds to a single feature. The JSON includes the same estimates and supporting counts.
+
+- **Numeric features** have date-weighted means and null fractions. A fully missing date contributes to missingness and is excluded from the mean. A feature with no observed values has no mean or mean change.
+- **Continuous features** have exact pooled quartiles over observed values, calculated one column at a time.
+- **Binned features** have pooled frequencies and a list of dates when every row is in bin 2. A central bin alone cannot establish that a feature was unavailable.
+- **Country** has a distribution over observed categories. Total variation is half the sum of absolute differences in bin or category shares.
+- **Common tickers** appear at least once in each split. The analysis recomputes means and missingness on this subset, and country shares where applicable. Membership can still change from date to date. This retrospective comparison uses validation membership and must stay out of training.
+
+Changes are validation minus train. For example, compare `change_mean` with `change_common_mean` to see how sensitive a shift is to membership. Missing estimates are blank in CSV and null in JSON.
+
+The pooled diagnostics for rank stability and redundancy retain a fixed selection for comparison across runs.
 
 | Role | Fields |
 | --- | --- |
@@ -22,13 +36,36 @@ The default projection is fixed so that file order cannot change the study.
 | Continuous | `feature_adv_20d_factor`, `feature_beta_factor` |
 | Label availability only | `target_raw_return_20` |
 
-The reader checks these names against the metadata and requires numeric columns. It selects only `train` and `validation` rows from their respective files. It counts and excludes `test` rows before inferring the first and last validation dates. The last validation date serves as the default observation cutoff. An explicit `--as-of` must cover every included date. The default 28 calendar days plus a seven-day embargo approximate label availability. Override with `--horizon-days` and `--embargo-days` as needed. These dates do not prove when labels were released.
+The reader checks these names against the metadata and requires numeric columns. It selects only `train` and `validation` rows from their respective files. It counts and excludes `test` rows before inferring the first and last validation dates. The last validation date serves as the default observation cutoff. An explicit `--as-of` must cover every included date.
+
+## Label availability
+
+By default the report counts non-null values of the selected target in the snapshot and marks publication timing **unknown**. Zero eligible rows with unknown timing means there is no evidence to establish eligibility. It says nothing about how many labels actually matured.
+
+For historical checks, use a private JSON calendar based on a verified publication log. Copy the two file hashes from the `train.sha256` and `validation.sha256` entries in `summary.json`. The example leaves the date map empty. Populate it with ISO observation dates as keys and ISO publication dates as values. Each entry applies to the selected target for the entire observation date.
+
+```json
+{
+  "target": "target_raw_return_20",
+  "source": "Replace with the release log reference",
+  "sha256": {"train": "<train SHA-256>", "validation": "<validation SHA-256>"},
+  "available_on": {}
+}
+```
+
+```sh
+uv run --locked python unity.py classic --calendar /path/to/calendar.json --embargo-days 7
+```
+
+For the notebook set `NUMERAI_V6_CALENDAR` to the file path. The loader checks the target, both hashes, provenance field, duplicate keys and date order. It cannot authenticate an external release log. Missing entries remain unknown. The default embargo is zero. Publication plus embargo must be strictly before validation starts for training and on or before the cutoff for validation. `observed_eligible` additionally requires a non-null target.
+
+For sensitivity analysis only, `--horizon-days 28` explicitly requests a calendar-day estimate instead of a publication calendar. It cannot be combined with `--calendar`.
 
 The JSON records the file fingerprints, selected fields, windows and excluded count. Both files are hashed twice and the projected rows sorted, so allow time and temporary disk space. An identical rerun checks the existing reports and leaves them in place. If a file differs, preserve your edits and move the old output directory before rerunning.
 
 ## Custom local projection
 
-For a different selection, supply the names, first validation date, observation cutoff and calendar windows explicitly. Custom files without `data_type` must already be split. With that column present, only rows matching the requested split are included. This mode records a field fingerprint, so keep your own record of the selection.
+For a different selection, supply the names, first validation date, observation cutoff and any optional timing parameters. Custom files without `data_type` must already be split. With that column present, only rows matching the requested split are included. This mode records a field fingerprint, so keep your own record of the selection.
 
 ```sh
 uv run --locked python unity.py local --data "$NUMERAI_V6_DATA" \
@@ -37,7 +74,7 @@ uv run --locked python unity.py local --data "$NUMERAI_V6_DATA" \
   --as-of "$CUTOFF" --horizon-days "$HORIZON_DAYS" --embargo-days "$EMBARGO_DAYS"
 ```
 
-## Interpret the measures
+## Interpret the pooled diagnostics
 
 | Measure | Calculation and limitation |
 | --- | --- |
@@ -47,16 +84,17 @@ uv run --locked python unity.py local --data "$NUMERAI_V6_DATA" \
 | Drift | Validation minus training average of date-level means across observed continuous values. Changing composition and missingness can move this statistic even without a shift in the underlying assets. |
 | Redundancy | Within-date Spearman correlation between the two selected columns of each family. |
 | Stability | Spearman correlation across common tickers on successive dates for each selected column, then the date-level mean across available columns. |
-| Label maturity | Count rows whose date plus horizon plus embargo falls strictly before the training boundary or at/before the validation cutoff. Also count non-null labels among eligible rows. The program never measures predictive strength. |
 
 Both correlation measures use average ranks for ties and pairwise complete observations. Constant columns and pairs with fewer than 20 observations contribute no estimate. Reported date counts expose those exclusions. Each split must contain at least eight dates and at least 20 assets per date. A single snapshot cannot establish what data was known at an earlier date.
 
-A central bin can represent an unavailable feature. Its share cannot identify the cause. The two pooled factors can move in opposite directions, and these four features cannot represent the entire dataset.
+## Verification
 
-## Verification and follow-up plan
+Run `uv run --locked python -m unittest -v`. Public CI uses small generated fixtures and needs no data credentials. The tests cover opposing shifts, missing columns and values, disjoint universes, calendar mismatches, delayed releases, embargo boundaries, excluded test rows, and equivalence between batch widths.
 
-Run `uv run --locked python -m unittest -v`. CI uses small generated test fixtures only. It needs no credentials. To verify a new snapshot privately, compare split counts and date ranges against independent queries grouped by `data_type`, then check that the notebook and CLI summaries agree.
+Run the full snapshot test locally with the environment variable below. It checks metadata coverage, target counts and independent single-column estimates.
 
-1. **Separate feature effects.** Report per-column distributions, missingness and drift alongside the pooled statistics. Add a common-ticker comparison and test opposite shifts that cancel in the pooled mean, a fully missing column and a changing universe.
-2. **Verify label timing.** Support a snapshot-specific availability calendar keyed by target and observation date. Mark unmatched dates unknown. Test holidays, delayed publication and labels released exactly at the split boundary before using counts in model evaluation.
-3. **Broaden coverage.** Add a metadata-driven scan in bounded batches. Separate categorical fields and flag dates where every value is central. Compare batch results with a single-column reference, and measure memory and runtime on a full snapshot.
+```sh
+UNITY_TEST_DATA="$NUMERAI_V6_DATA" uv run --locked python -m unittest -v
+```
+
+To check a new snapshot privately, compare the report with independent counts grouped by `data_type`. Check a single feature by averaging its within-date means separately for each split. The number of profiles should equal the number of distinct entries in `feature_sets.all`.
