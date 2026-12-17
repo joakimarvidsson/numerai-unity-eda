@@ -13,3 +13,6 @@
 !test_availability.py
 !profiles.py
 !test_profiles.py
+!test_guards.py
+!labels.py
+!test_labels.py

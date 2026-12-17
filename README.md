@@ -14,6 +14,27 @@ uv run --locked python unity.py classic
 
 Change the path above or pass `--data /path/to/v6.0`. The command prints a private output directory. Open `report.html` there, use `features.csv` for sorting, or inspect `report.md` and `summary.json`. For Jupyter, set the variable before launching it and select a kernel with the locked DuckDB version. Keep executed notebooks, data and results private. Review [Numerai's terms](https://numer.ai/terms) before sharing any derived material.
 
+## Exploratory notebook
+
+Run [walkthrough.ipynb](walkthrough.ipynb) from top to bottom in a fresh kernel. It uses DuckDB and the Python standard library. Jupyter displays inline charts, and Python without IPython prints their ranges. The notebook adds the following analyses to the CLI report.
+
+| Question | Evidence |
+| --- | --- |
+| Which observations enter the study? | File identities, date ranges, gaps, split labels, ticker counts and FIGI coverage |
+| When does the universe change? | Per-date size and turnover, largest membership changes, annual coverage and null rates |
+| Which features need scrutiny? | All-midpoint dates, bin frequencies, quartiles, missingness and shifts for the shared ticker subset |
+| How redundant are the factors? | Within-date pairwise Pearson correlations across continuous factors on up to 32 training dates and fixed-pair rank diagnostics |
+| Could a feature copy a target? | Ordered numeric fingerprints on the first, middle and last training dates. A match stops the notebook for investigation |
+| Are the labels usable? | Per-target distributions, missing dates, null-safe aliases and separate evidence for release timing |
+
+The study is descriptive. It does not train a model, derive predictors from labels or score the test set. Test rows enter partition and date validation only. The notebook excludes live data, benchmarks, predictions and neutralizer matrices.
+
+### Leakage boundaries
+
+The Classic reader rejects duplicate keys, inconsistent split schemas, undeclared feature or target columns, malformed metadata and test dates overlapping validation. The notebook checks file identities again after its additional queries. The direct-copy screen is sampled and cannot exclude transformed labels, upstream revisions or future information embedded in a feature.
+
+Treat every comparison using validation membership or statistics as retrospective. If those results inform feature selection, evaluate on a new untouched holdout. For predictive work, fit preprocessing inside each chronological training fold, check feature availability and purge outcomes crossing the boundary. Calendar checks apply only to the selected target. Other target profiles describe snapshot contents.
+
 ## Feature coverage
 
 The Classic command scans every column in `feature_sets.all`. It groups numeric Signals features separately from the binned columns and treats `feature_country` as categorical. Use `--batch-size 16` to reduce the default width of 32 numeric columns. The accepted range is 1–64. DuckDB uses up to four threads with a 2 GB buffer limit. The process can also use memory outside this buffer and temporary disk space.

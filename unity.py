@@ -155,7 +155,7 @@ def summarize(
         current: dict[str, Row] = {}
         for row in batch:
             key = row[1]
-            if not key or key in current:
+            if not key or key != key.strip() or not key.isprintable() or key in current:
                 raise ValueError("Missing or duplicate ticker within a date")
             if any(v is not None and not math.isfinite(v) for v in row[2:]):
                 raise ValueError("Nonfinite numeric input")
@@ -272,6 +272,19 @@ def analyze(
         raw = (folder / "features.json").read_bytes()
         meta = json.loads(raw)
         sets = meta["feature_sets"]
+        targets = meta["targets"]
+        for label, names in [("targets", targets), *sets.items()]:
+            pattern = (
+                r"target(?:_[a-zA-Z0-9_]+)?" if label == "targets" else r"feature_[a-zA-Z0-9_]+"
+            )
+            if (
+                not isinstance(names, list)
+                or any(not isinstance(v, str) or not re.fullmatch(pattern, v) for v in names)
+                or len(set(map(str.lower, names))) != len(names)
+            ):
+                raise ValueError("Malformed or overlapping feature and target identifiers")
+        if any(not set(group) <= set(sets["all"]) for group in sets.values()):
+            raise ValueError("Feature subset outside declared feature universe")
         if (
             fields[0] not in meta["targets"]
             or not set(fields[1:3]) <= set(sets["all"]) - set(sets["signals"])
@@ -301,10 +314,18 @@ def analyze(
     ) as db:
         panels = {}
         if classic:
+            signature = None
             for name, path in paths.items():
                 table = db.read_parquet(str(path.resolve(strict=True)))
                 if "data_type" not in table.columns:
                     raise ValueError("Classic v6.0 requires data_type")
+                schema = dict(zip(table.columns, map(str, table.types), strict=True))
+                if signature is not None and schema != signature:
+                    raise ValueError("Inconsistent split schemas")
+                signature = schema
+                for prefix, expected in (("feature_", sets["all"]), ("target", targets)):
+                    if {c for c in schema if c.lower().startswith(prefix)} != set(expected):
+                        raise ValueError("Columns disagree with feature or target metadata")
                 counts = dict(table.aggregate("data_type, count(*)").fetchall())
                 allowed = {"validation", "test"} if name == "validation" else {"train"}
                 if name not in counts or set(counts) - allowed:
@@ -316,6 +337,14 @@ def analyze(
                         .aggregate("min(date::date), max(date::date)")
                         .fetchall()[0]
                     )
+                    if counts.get("test"):
+                        earliest, dated = (
+                            table.filter("data_type = 'test'")
+                            .aggregate("min(date::date), count(date)")
+                            .fetchall()[0]
+                        )
+                        if dated != counts["test"] or earliest <= last:
+                            raise ValueError("Test dates must follow validation")
                     if as_of is None:
                         as_of = last
         if boundary is None or as_of is None:
@@ -336,6 +365,8 @@ def analyze(
                     ("bin_1", "bin_2", "continuous_1", "continuous_2"), fields[1:], strict=True
                 )
             }
+        if classic and sha(folder / "features.json") != data["metadata_sha256"]:
+            raise ValueError("Metadata changed while reading")
         data.update(profiles)
         for name, path in paths.items():
             if sha(path) != hashes[name]:
