@@ -1,0 +1,87 @@
+"""Compare two Classic snapshots without exporting tickers or raw values."""
+
+import argparse
+import json
+from itertools import batched
+from pathlib import Path
+
+import duckdb
+
+from unity import sha
+
+
+def compare(db: duckdb.DuckDBPyConnection, left: Path, right: Path) -> list[dict]:
+    """Compare aligned columns, screening by date before confirming exact differences."""
+    for side, path in zip(("baseline", "candidate"), (left, right), strict=True):
+        t = db.read_parquet(str(path.resolve(strict=True)))
+        schema = dict(zip(t.columns, map(str, t.types), strict=True))
+        if side == "baseline":
+            original = schema
+        elif schema != original:
+            raise ValueError("Snapshot schema mismatch")
+        t.create_view(side, replace=True)
+        if db.execute(f"""SELECT 1 FROM {side} GROUP BY date,numerai_ticker
+            HAVING count(*)>1 OR date IS NULL OR numerai_ticker IS NULL LIMIT 1""").fetchall():
+            raise ValueError("Duplicate or missing snapshot keys")
+    if db.execute("""SELECT 1 FROM baseline a FULL JOIN candidate b USING(date,numerai_ticker)
+        WHERE a.numerai_ticker IS NULL OR b.numerai_ticker IS NULL
+        OR a.data_type IS DISTINCT FROM b.data_type LIMIT 1""").fetchall():
+        raise ValueError("Snapshot membership or split changed")
+    differences = []
+    names = [c for c in original if c not in ("date", "numerai_ticker", "data_type")]
+    if any(not c.isascii() or not c.isidentifier() for c in names):
+        raise ValueError("Unexpected column identifier")
+    for batch in batched(names, 32):
+        expr = ",".join(f'bit_xor(hash(hash(numerai_ticker,"{k}")))' for k in batch)
+        query = f"SELECT date,{expr} FROM {{}} GROUP BY date ORDER BY date"
+        a, b = [db.execute(query.format(side)).fetchall() for side in ("baseline", "candidate")]
+        changed = {
+            k
+            for x, y in zip(a, b, strict=True)
+            for k, v, w in zip(batch, x[1:], y[1:], strict=True)
+            if v != w
+        }
+        if changed:
+            cols = sorted(changed)
+            tests = ",".join(f'countif(a."{k}" IS DISTINCT FROM b."{k}")' for k in cols)
+            rows = db.execute(f"""SELECT a.data_type,a.date,{tests} FROM baseline a
+                JOIN candidate b USING(date,numerai_ticker) GROUP BY 1,2 ORDER BY 1,2""").fetchall()
+            for split, day, *counts in rows:
+                for name, count in zip(cols, counts, strict=True):
+                    if count:
+                        differences.append(
+                            dict(split=split, date=str(day), column=name, changed_cells=count)
+                        )
+    return differences
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("baseline", type=Path)
+    parser.add_argument("candidate", type=Path)
+    args = parser.parse_args()
+    roots = (args.baseline, args.candidate)
+    files = ["features.json", "train.parquet", "validation.parquet"]
+    if any((root / "live.parquet").exists() for root in roots):
+        files.append("live.parquet")
+
+    def hashes():
+        return [{name: sha(root / name) for name in files} for root in roots]
+
+    before = hashes()
+    if before[0]["features.json"] != before[1]["features.json"]:
+        raise ValueError("Metadata changed")
+    changes = []
+    with duckdb.connect(config={"threads": 4, "memory_limit": "2GB"}) as db:
+        for name in files[1:]:
+            if before[0][name] != before[1][name]:
+                changes.extend(compare(db, args.baseline / name, args.candidate / name))
+    if hashes() != before:
+        raise ValueError("Snapshot changed during comparison")
+    print(json.dumps(dict(hashes=before, changes=changes), indent=2))
+    if before[0] != before[1]:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

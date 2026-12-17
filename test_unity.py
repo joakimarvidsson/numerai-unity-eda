@@ -183,6 +183,11 @@ class Panel(unittest.TestCase):
             self.assertEqual(timed["train"]["unknown_timing"], 168)
             self.assertEqual(timed["validation"]["observed_eligible"], 24)
             self.assertEqual(timed["validation"]["unknown_timing"], 168)
+            with patch.dict(os.environ, {"NUMERAI_V6_PIN": str(output / "summary.json")}):
+                self.assertEqual(analyze(Path(".")), data)
+                metadata.write_text(json.dumps(meta, indent=2))
+                with self.assertRaisesRegex(ValueError, "pinned"):
+                    analyze(Path("."))
             metadata.unlink()
             with self.assertRaises(FileNotFoundError):
                 analyze(Path("."))

@@ -72,3 +72,9 @@ class Availability(unittest.TestCase):
         self.path.write_text(text)
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             load_calendar(self.path, TARGET, HASHES)
+
+    def test_implausible_release_for_forward_label(self) -> None:
+        self.record["available_on"] = {str(DAY): "2024-12-05"}
+        self.path.write_text(json.dumps(self.record))
+        with self.assertRaisesRegex(ValueError, "horizon"):
+            load_calendar(self.path, TARGET, HASHES)

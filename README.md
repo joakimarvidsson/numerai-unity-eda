@@ -24,14 +24,30 @@ Run [walkthrough.ipynb](walkthrough.ipynb) from top to bottom in a fresh kernel.
 | When does the universe change? | Per-date size and turnover, largest membership changes, annual coverage and null rates |
 | Which features need scrutiny? | All-midpoint dates, bin frequencies, quartiles, missingness and shifts for the shared ticker subset |
 | How redundant are the factors? | Within-date pairwise Pearson correlations across continuous factors on up to 32 training dates and fixed-pair rank diagnostics |
-| Could a feature copy a target? | Ordered numeric fingerprints on the first, middle and last training dates. A match stops the notebook for investigation |
+| Could a feature copy a target? | Daily cross-sectional checks against every observable target. Confirmed matches stop both Classic entry points |
 | Are the labels usable? | Per-target distributions, missing dates, null-safe aliases and separate evidence for release timing |
 
-The study is descriptive. It does not train a model, derive predictors from labels or score the test set. Test rows enter partition and date validation only. The notebook excludes live data, benchmarks, predictions and neutralizer matrices.
+The study is descriptive. It does not train a model, derive predictors from labels or score the test set. Test and optional live rows enter isolated integrity checks only. They never enter feature profiles, correlations or model selection. Benchmarks, predictions and neutralizer matrices are excluded.
 
 ### Leakage boundaries
 
-The Classic reader rejects duplicate keys, inconsistent split schemas, undeclared feature or target columns, malformed metadata and test dates overlapping validation. The notebook checks file identities again after its additional queries. The direct-copy screen is sampled and cannot exclude transformed labels, upstream revisions or future information embedded in a feature.
+The Classic reader rejects duplicate keys, inconsistent split schemas, undeclared feature or target columns, malformed metadata and test dates overlapping validation. The notebook checks file identities again after its additional queries. The Classic CLI and notebook check every date separately. For each numeric feature and observable target y, the audit screens for y, 4y, 1−y and 4−4y. It hashes ticker/value pairs, then confirms candidates by exact comparison including null positions. A confirmed equality warrants investigation even when coincidental. The categorical country field is excluded. Partial copies, other transformations, lagged dependencies and upstream revisions can escape this test.
+
+The JSON report records the observable target count on every date under `copy_audit`. Zero means a copy check was impossible. Test dates can contain some shorter-horizon labels. A live file beside the historical files must contain only later live dates with null targets. Omit the file when working with a historical-only snapshot.
+
+### Snapshot identity and publication evidence
+
+[Numerai's data guide](https://docs.numer.ai/numerai-tournament/data) describes point-in-time features and explains how target maturity differs by horizon. The files alone cannot prove historical publication times or the absence of revisions. A calendar entry for an explicit 4, 20 or 60 session target must allow at least that many calendar days. This lower bound cannot establish actual exchange sessions or release dates.
+
+To prevent accidental changes, set `NUMERAI_V6_PIN` to a trusted Classic `summary.json` generated with the same files before launching the CLI or notebook. A mismatch in the metadata, train, validation or optional live hashes stops the run. Preserve the original snapshot separately.
+
+To investigate two downloads, run the comparison in a private directory. It writes JSON to standard output and exits with status 1 for changed file hashes, even when no value differences are detected. Key, schema or metadata mismatches stop the comparison.
+
+```sh
+uv run --locked python revisions.py "$BASELINE" "$CANDIDATE" > changes.json
+```
+
+The comparison checks date, ticker and split alignment. It screens each column by date with order-independent hashes and counts differing cells directly for flagged columns. Hashes can collide. A changed value does not identify the reason for the revision or which version was historically available.
 
 Treat every comparison using validation membership or statistics as retrospective. If those results inform feature selection, evaluate on a new untouched holdout. For predictive work, fit preprocessing inside each chronological training fold, check feature availability and purge outcomes crossing the boundary. Calendar checks apply only to the selected target. Other target profiles describe snapshot contents.
 

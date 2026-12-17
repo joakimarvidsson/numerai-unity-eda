@@ -39,6 +39,12 @@ def load_calendar(path: Path, target: str, hashes: dict[str, str]) -> dict[date,
     calendar = {_day(day): _day(release) for day, release in entries.items()}
     if any(release < day for day, release in calendar.items()):
         raise ValueError("Publication cannot precede observation")
+    # Even without exchange calendars, N future sessions cannot fit in fewer
+    # than N calendar days. This is a necessary condition, never proof of release.
+    suffix = re.search(r"_(4|20|60)$", target)
+    minimum = int(suffix[1]) if suffix else 0
+    if any((release - day).days < minimum for day, release in calendar.items()):
+        raise ValueError("Publication predates the target horizon")
     return calendar
 
 

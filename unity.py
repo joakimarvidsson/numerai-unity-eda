@@ -20,6 +20,7 @@ from typing import Any, cast
 import duckdb
 
 from availability import eligibility, load_calendar
+from leakage import audit_partition
 from profiles import scan
 
 Row = tuple[date, str, float | None, float | None, float | None, float | None, float | None]
@@ -298,6 +299,17 @@ def analyze(
     data["fields_sha256"] = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
     paths = {name: folder / f"{name}.parquet" for name in SPLITS}
     hashes = {name: sha(path) for name, path in paths.items()}
+    live = folder / "live.parquet"
+    if classic and live.is_file():
+        data["live_sha256"] = sha(live)
+    if classic and (pin := os.getenv("NUMERAI_V6_PIN")):
+        reference = json.loads(Path(pin).expanduser().read_bytes())
+        if (
+            reference.get("metadata_sha256") != data["metadata_sha256"]
+            or reference.get("live_sha256") != data.get("live_sha256")
+            or any(reference.get(name, {}).get("sha256") != hashes[name] for name in paths)
+        ):
+            raise ValueError("Snapshot differs from pinned inputs")
     calendar = {}
     if calendar_path is not None:
         if horizon is not None:
@@ -367,6 +379,28 @@ def analyze(
             }
         if classic and sha(folder / "features.json") != data["metadata_sha256"]:
             raise ValueError("Metadata changed while reading")
+        if classic:
+            partitions = dict(panels)
+            if data["excluded_test_rows"]:
+                partitions["test"] = db.read_parquet(str(paths["validation"])).filter(
+                    "data_type='test'"
+                )
+            if "live_sha256" in data:
+                partitions["live"] = db.read_parquet(str(live))
+            coverage = {}
+            previous = None
+            for split, panel in partitions.items():
+                report = audit_partition(db, panel, split, sets["all"], targets, batch_size)
+                days = report["observable_targets_by_date"]
+                if previous and min(days) <= previous:
+                    raise ValueError("Audit dates overlap or run backwards")
+                previous = max(days)
+                coverage[split] = report
+            data["copy_audit"] = coverage
+            if "live_sha256" in data and sha(live) != data["live_sha256"]:
+                raise ValueError("Live file changed during audit")
+            if sha(folder / "features.json") != data["metadata_sha256"]:
+                raise ValueError("Metadata changed during audit")
         data.update(profiles)
         for name, path in paths.items():
             if sha(path) != hashes[name]:
@@ -434,6 +468,10 @@ def render(data: dict[str, Any], out: Path) -> None:
         )
     if "excluded_test_rows" in data:
         setup += f" Excluded {data['excluded_test_rows']:,} test rows."
+    if "copy_audit" in data:
+        for partition, report in data["copy_audit"].items():
+            checked = sum(bool(n) for n in report["observable_targets_by_date"].values())
+            setup += f" {partition.capitalize()} dates with observable labels for copy checks: {checked}/{report['dates']}."
     note = "The pooled table uses two columns per family. Redundancy compares columns within each date. Stability compares matching assets across consecutive dates. Both use tie-aware ranks. Unknown timing is excluded from eligibility. Observed labels alone do not establish historical availability. No predictive associations are computed."
     md = [
         f"# {title}",

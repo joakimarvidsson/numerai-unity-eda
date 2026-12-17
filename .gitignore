@@ -16,3 +16,7 @@
 !test_guards.py
 !labels.py
 !test_labels.py
+!leakage.py
+!test_leakage.py
+!revisions.py
+!test_revisions.py
