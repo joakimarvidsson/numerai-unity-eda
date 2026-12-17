@@ -7,6 +7,7 @@ from pathlib import Path
 
 import duckdb
 
+from revision_risk import candidates, diagnostics
 from unity import sha
 
 
@@ -55,6 +56,21 @@ def compare(db: duckdb.DuckDBPyConnection, left: Path, right: Path) -> list[dict
     return differences
 
 
+def guarded_features(folder: Path, report: dict) -> list[str]:
+    """Rebuild the selection from a trusted comparison and a matching local snapshot."""
+    names = ["features.json", "train.parquet", "validation.parquet"]
+    if (folder / "live.parquet").exists():
+        names.append("live.parquet")
+    fingerprints = {name: sha(folder / name) for name in names}
+    if fingerprints not in report["hashes"]:
+        raise ValueError("Snapshot does not match revision report")
+    metadata = json.loads((folder / "features.json").read_bytes())
+    selection = candidates(metadata["feature_sets"]["all"], report["changes"])
+    if selection != report["risk"] or not selection["unchanged_candidates"]:
+        raise ValueError("Blocked or inconsistent revision selection")
+    return selection["unchanged_candidates"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
@@ -71,14 +87,32 @@ def main():
     before = hashes()
     if before[0]["features.json"] != before[1]["features.json"]:
         raise ValueError("Metadata changed")
+    metadata = json.loads((roots[0] / "features.json").read_bytes())
+    features = metadata["feature_sets"]["all"]
+    targets = metadata["targets"]
     changes = []
+    evidence = []
     with duckdb.connect(config={"threads": 4, "memory_limit": "2GB"}) as db:
         for name in files[1:]:
             if before[0][name] != before[1][name]:
-                changes.extend(compare(db, args.baseline / name, args.candidate / name))
+                diff = compare(db, args.baseline / name, args.candidate / name)
+                changes.extend(diff)
+                if name != "live.parquet":
+                    evidence.extend(diagnostics(db, diff, features, targets))
     if hashes() != before:
         raise ValueError("Snapshot changed during comparison")
-    print(json.dumps(dict(hashes=before, changes=changes), indent=2))
+    print(
+        json.dumps(
+            dict(
+                hashes=before,
+                changes=changes,
+                risk=candidates(features, changes),
+                diagnostics=evidence,
+            ),
+            indent=2,
+            allow_nan=False,
+        )
+    )
     if before[0] != before[1]:
         raise SystemExit(1)
 

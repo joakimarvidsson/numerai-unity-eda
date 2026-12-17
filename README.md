@@ -51,6 +51,27 @@ The comparison checks date, ticker and split alignment. It screens each column b
 
 Treat every comparison using validation membership or statistics as retrospective. If those results inform feature selection, evaluate on a new untouched holdout. For predictive work, fit preprocessing inside each chronological training fold, check feature availability and purge outcomes crossing the boundary. Calendar checks apply only to the selected target. Other target profiles describe snapshot contents.
 
+### Handling revised columns
+
+The comparison produces a private `risk` section and per-date `diagnostics`. Treat exit code 1 as a failed identity check. Investigate the differences before using either version. Use a trusted, completed report for the same files. The following helper checks snapshot hashes and rebuilds the exclusion list.
+
+```python
+import json
+import os
+from pathlib import Path
+from revisions import guarded_features
+
+folder = Path(os.environ["NUMERAI_V6_DATA"]).expanduser()
+report = json.loads(Path("changes.json").read_text())
+columns = guarded_features(folder, report)
+```
+
+The helper excludes any changed feature across **all** dates and partitions. It rejects a changed target or other non-feature column, an inconsistent selection, an empty selection or an unfamiliar snapshot. The list can include categorical fields. It identifies candidates unchanged between two downloads only. It cannot certify historical availability or detect revisions shared by both versions. The full EDA deliberately retains flagged columns for inspection. No training or submission pipeline is modified.
+
+For each changed numeric feature on each training or validation date, the report gives midpoint counts, distinct counts and within-date Pearson correlations of the original value, replacement and difference with each baseline target. Calculations use the same complete rows for all three and require at least 20 pairs. Constant series return null. Test and live outcomes are excluded. These associations are descriptive and never determine which features are removed. Adjacent dates and targets can overlap, and inspecting many associations increases the chance of large extremes.
+
+Use independent publication records to decide whether to reinstate a column. Keep both original downloads. Do not use revised values to reconstruct an earlier decision unless you can verify their availability then.
+
 ## Feature coverage
 
 The Classic command scans every column in `feature_sets.all`. It groups numeric Signals features separately from the binned columns and treats `feature_country` as categorical. Use `--batch-size 16` to reduce the default width of 32 numeric columns. The accepted range is 1–64. DuckDB uses up to four threads with a 2 GB buffer limit. The process can also use memory outside this buffer and temporary disk space.
