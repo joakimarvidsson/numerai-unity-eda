@@ -156,3 +156,34 @@ UNITY_TEST_DATA="$NUMERAI_V6_DATA" uv run --locked python -m unittest -v
 ```
 
 To check a new snapshot privately, compare the report with independent counts grouped by `data_type`. Check a single feature by averaging its within-date means separately for each split. The number of profiles should equal the number of distinct entries in `feature_sets.all`.
+
+## Embargoed revision experiment
+
+The optional research scripts use NumPy and PyArrow in a separate analysis environment. The EDA lockfile stays unchanged. Use Python 3.12, the locked DuckDB build, NumPy 2.4.6 and PyArrow 24.0.0 to reproduce this run. Run the comparison first, review its differences and keep the private report. Use the original snapshot first and the comparison snapshot second. The original directory must include matching train and validation benchmark model and neutralizer Parquet files.
+
+```sh
+python -m unittest test_experiment test_experiment_metrics
+python experiment.py "$BASELINE" "$CANDIDATE" changes.json "$NEW_PRIVATE_RUN"
+python score_experiment.py "$BASELINE" "$NEW_PRIVATE_RUN"
+python score_experiment.py "$BASELINE" "$NEW_PRIVATE_RUN" --holdout
+```
+
+Use a fresh run directory outside the checkout. It contains per-date predictions, labels and identifiers, the fit log, and separate walk-forward and holdout CSVs. Keep it private. The experiment deliberately reintroduces quarantined columns for sensitivity analysis. It does not alter the default feature guard.
+
+| Group | Inputs |
+| --- | --- |
+| A | 1,025 unchanged features |
+| B | A plus all 15 original columns |
+| C | A plus all 15 replacement columns |
+| D | A plus the three replacement agility columns |
+| E | A plus the twelve replacement constitution columns |
+
+The experiment requires the reviewed metadata and identical ordered keys, partitions and Jupiter 60 labels across both downloads. It reads dates chronologically and excludes test and live rows. Each numeric feature is centred within the current date, missing values receive zero after centring, and nonconstant columns are scaled to unit RMS. Country indicators use a vocabulary frozen before 2012. This assumes the whole cross-section is available simultaneously. Each fit minimises mean date-level mean squared error against centred `target_jupiter_60` plus the squared coefficient norm, using ridge penalty 1. The primary run weights dates equally. Seeds 17, 43 and 97 apply independent exponential weights to consecutive 20-era training blocks shared across groups. These are robustness checks, not extra independent observations.
+
+Expanding training starts in 2003. Evaluation windows are 2013–15, 2016–18, 2019–20, 2021–22 and 2023–24. The reserved modelling period starts in 2025 and ends on the last available validation date. Earlier validation history can enter subsequent fits. Models remain frozen throughout each window. The last included training date must be strictly earlier than January 1 of the evaluation year minus the chosen total gap. The primary gap is 20 weeks and sensitivity gaps are 16 and 24 weeks. These calendar gaps approximate label maturity. They cannot verify release dates. Earlier EDA and the revision inventory used historical validation, so the reserved period is not an untouched prospective trial.
+
+The scorer aligns by ticker and date and follows [Numerai's scoring functions](https://github.com/numerai/numerai-tools/blob/master/numerai_tools/scoring.py). CORR uses Gaussian ranks and signed 1.5 powers. NCORR removes the least-squares projection onto the supplied neutralizers plus an intercept from Gaussian ranks before Pearson correlation. The LGBM benchmark receives the same scoring. It is not the Meta Model, so MMC is unavailable. Exposure is the mean of the per-era maximum absolute Pearson correlation between raw predictions and the group's transformed inputs. Similarity is Pearson correlation with raw benchmark predictions.
+
+Weekly summaries include unannualised mean divided by population standard deviation, additive peak-to-trough drawdown, worst rolling 52-era mean and paired win fraction. Paired mean differences use 2,000 moving-block bootstrap draws of length 20. Interpret intervals descriptively, particularly for the short holdout and multiple contrasts. Compare C with B to isolate snapshot differences, and C with A to assess the whole feature addition. A positive result cannot certify point-in-time availability.
+
+The summary also gives a circular 20-week block sensitivity interval using 5,000 draws. Unlike non-wrapping blocks, these give edge dates the same inclusion probability but can join the end of a period to its beginning. Disagreement between methods indicates sensitivity to the resampling assumptions.

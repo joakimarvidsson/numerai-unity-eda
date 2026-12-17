@@ -21,3 +21,8 @@
 !revisions.py
 !test_revisions.py
 !revision_risk.py
+!experiment.py
+!experiment_metrics.py
+!test_experiment.py
+!test_experiment_metrics.py
+!score_experiment.py
