@@ -29,3 +29,5 @@
 !tree_experiment.py
 !compare_models.py
 !test_tree_experiment.py
+!nested.py
+!test_nested.py

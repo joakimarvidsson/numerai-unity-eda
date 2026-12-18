@@ -12,7 +12,7 @@ import pyarrow.parquet as pq
 from experiment import FOLDS, GAPS, SEEDS, cutoff, design, inputs, matrix, panels
 
 
-def prepare(roots, report, out):
+def prepare(roots, report, out, vocabulary_end="2012-01-01"):
     shared, changed = inputs(roots, report)
     groups = design(shared, changed)
     countries = sorted(
@@ -20,7 +20,7 @@ def prepare(roots, report, out):
             pq.read_table(
                 roots[0] / "train.parquet",
                 columns=["feature_country"],
-                filters=[("date", "<", "2012-01-01")],
+                filters=[("date", "<", vocabulary_end)],
             )
             .column(0)
             .to_pylist()

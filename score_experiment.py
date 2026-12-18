@@ -79,6 +79,7 @@ def check_dates(root, dates, holdout):
 
 def evaluate(root, folder, holdout):
     config = json.loads((folder / "run.json").read_text())
+    gaps, seeds = ((20,), (0,)) if config.get("protocol") == "nested" else (GAPS, SEEDS)
     for name, digest in config["hashes"][0].items():
         if sha(root / name) != digest:
             raise ValueError("Snapshot mismatch")
@@ -115,12 +116,14 @@ def evaluate(root, folder, holdout):
                     aligned(keys, bm.column("numerai_ticker").to_numpy())
                 ]
                 pred = data["pred"]
+                if pred.shape != (len(keys), len(gaps) * len(seeds) * 5):
+                    raise ValueError("Unexpected model count")
                 raw, nc = score(np.column_stack([pred, bp]), data["y"], neutral)
                 similarity = pearson(pred.astype(float), bp.astype(float))
                 fold = next(a for a, b in FOLDS if a <= int(day[:4]) <= b)
                 i = 0
-                for gap in GAPS:
-                    for seed in SEEDS:
+                for gap in gaps:
+                    for seed in seeds:
                         for group in "ABCDE":
                             rows.append(
                                 dict(
@@ -140,7 +143,7 @@ def evaluate(root, folder, holdout):
                             i += 1
             if j % 50 == 0:
                 print(day, flush=True)
-    if [r["day"] for r in rows[::60]] != dates:
+    if [r["day"] for r in rows[:: len(gaps) * len(seeds) * 5]] != dates:
         raise ValueError("Incomplete date alignment")
     return rows
 

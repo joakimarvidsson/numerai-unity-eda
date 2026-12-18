@@ -208,3 +208,29 @@ To bound training cost, each weekly cross-section contributes 192 tickers sample
 LightGBM uses 48 regression trees, learning rate 0.05, 15 leaves, at least 150 observations per leaf, 15 histogram bins, 20% feature sampling and 35% row bagging per iteration. Each cutoff builds new histograms from its training prefix. Original and replacement columns occupy matching slots in separate matrices. Zero split-gain multipliers block excluded inputs. Each fit checks that no split used an excluded feature. The feature sampling seed stays fixed while the same 20-week training block weights used in ridge vary. These runs do not explore uncertainty from different ticker draws or tree seeds.
 
 The two contrasts CSVs pair each group with full ridge, sampled ridge and the supplied LGBM benchmark on the same weeks. Inspect seed 0 at gap 20 first. The paired differences use LightGBM minus the comparator. The supplied benchmark has its own training protocol. It is a reference score, not a controlled comparison of algorithms. The holdout has already been examined in the preceding ridge analysis. Reserve fresh observations for any subsequent model-selection claim.
+
+### Full-row nested LightGBM
+
+Run the full training protocol with two snapshots, their reviewed comparison report, the original full ridge directory and a new private output directory. The optional package versions are the same as above. This is a high-memory job. Allow at least 45 GB of temporary disk space, a 64 GB class machine and time for repeated fits. The temporary cache contains confidential inputs.
+
+```sh
+python -m unittest test_nested
+python nested.py "$BASELINE" "$CANDIDATE" changes.json "$RIDGE_RUN" "$NEW_NESTED_RUN"
+```
+
+Every eligible training row is included. Bagging is off. Dates receive equal total weight, and observations within each date receive equal weight. The run uses the primary 20-week total gap, the same Jupiter 60 target and the same six evaluation windows as full ridge. Folds expand from 2003. Each training date must be strictly earlier than January 1 of the evaluation year minus 20 weeks. This rule approximates release timing. It does not verify publication dates.
+
+| Outer evaluation | Earlier one-year validation windows |
+| --- | --- |
+| 2013–2015 | 2009 and 2011 |
+| 2016–2018 | 2011 and 2013 |
+| 2019–2020 | 2013 and 2016 |
+| 2021–2022 | 2016 and 2019 |
+| 2023–2024 | 2019 and 2021 |
+| 2025 onward | 2021 and 2023 |
+
+Each inner fit also has a 20-week gap. For each outer window, choose the combination of 7 or 15 leaves and 16, 32 or 48 rounds that maximises the average of the two earlier calendar-year mean NCORRs. Ties favour fewer leaves, then fewer rounds. The search runs on A only. All five groups share its settings to isolate the effect of feature membership. Gradient boosting is incremental, so checkpoints and previously computed historical fits can be reused. The start year of an outer window can inform later folds only. No 2025 or later row enters fitting or selection.
+
+Split bins for shared features are frozen using a LightGBM reference dataset ending before the first inner validation window. LightGBM can sample up to 100,000 rows when constructing bin thresholds. The training prefix itself is never subsampled. The shared encoded matrix is sliced to the eligible prefix before each fit. The 15 additional columns are binned within each training prefix, and excluded columns are blocked and checked. Country categories are fixed using dates before 2007. Remaining settings include learning rate 0.09, minimum leaf size 500, 15 bins, 6% column sampling per tree and seed 709. The earlier sampled tree run used different settings, so its difference from this run cannot be attributed solely to row count.
+
+The private run log records the cutoffs, row counts, inner scores, chosen settings and added-feature split counts. Scores are paired by week with full ridge and the supplied benchmark. The 2025 onward period is reserved for scoring in this run, but was already inspected in earlier experiments. Use genuinely new observations for confirmation.
