@@ -26,3 +26,6 @@
 !test_experiment.py
 !test_experiment_metrics.py
 !score_experiment.py
+!tree_experiment.py
+!compare_models.py
+!test_tree_experiment.py

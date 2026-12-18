@@ -187,3 +187,24 @@ The scorer aligns by ticker and date and follows [Numerai's scoring functions](h
 Weekly summaries include unannualised mean divided by population standard deviation, additive peak-to-trough drawdown, worst rolling 52-era mean and paired win fraction. Paired mean differences use 2,000 moving-block bootstrap draws of length 20. Interpret intervals descriptively, particularly for the short holdout and multiple contrasts. Compare C with B to isolate snapshot differences, and C with A to assess the whole feature addition. A positive result cannot certify point-in-time availability.
 
 The summary also gives a circular 20-week block sensitivity interval using 5,000 draws. Unlike non-wrapping blocks, these give edge dates the same inclusion probability but can join the end of a period to its beginning. Disagreement between methods indicates sensitivity to the resampling assumptions.
+
+### LightGBM and matched-sample ridge
+
+The optional tree experiment uses the same private comparison report, training cutoffs, country encoding, cross-sectional transforms, Jupiter target, evaluation rows, weighting variants and scoring functions as the ridge experiment. It requires LightGBM 4.6.0 in the experiment environment. Allow roughly 35 GB of temporary and output space for the two new runs. Keep the output directory outside Git. In the following commands, `RIDGE_RUN` is the previously scored full ridge directory and `TREES` is a fresh private directory.
+
+```sh
+python -m unittest test_tree_experiment
+python tree_experiment.py "$BASELINE" "$CANDIDATE" changes.json "$TREES"
+for MODEL in lightgbm sample_ridge
+do
+  python score_experiment.py "$BASELINE" "$TREES/$MODEL"
+  python score_experiment.py "$BASELINE" "$TREES/$MODEL" --holdout
+done
+python compare_models.py "$TREES" "$RIDGE_RUN"
+```
+
+To bound training cost, each weekly cross-section contributes 192 tickers sampled without replacement after preprocessing. Seed 709 fixes this draw across all five groups, gaps and weighting variants. The second ridge control trains on precisely these rows. The original ridge run uses all available training rows. Compare the trees with both controls. Every model scores the full evaluation cross-section. Models are fixed before evaluation and use no early stopping.
+
+LightGBM uses 48 regression trees, learning rate 0.05, 15 leaves, at least 150 observations per leaf, 15 histogram bins, 20% feature sampling and 35% row bagging per iteration. Each cutoff builds new histograms from its training prefix. Original and replacement columns occupy matching slots in separate matrices. Zero split-gain multipliers block excluded inputs. Each fit checks that no split used an excluded feature. The feature sampling seed stays fixed while the same 20-week training block weights used in ridge vary. These runs do not explore uncertainty from different ticker draws or tree seeds.
+
+The two contrasts CSVs pair each group with full ridge, sampled ridge and the supplied LGBM benchmark on the same weeks. Inspect seed 0 at gap 20 first. The paired differences use LightGBM minus the comparator. The supplied benchmark has its own training protocol. It is a reference score, not a controlled comparison of algorithms. The holdout has already been examined in the preceding ridge analysis. Reserve fresh observations for any subsequent model-selection claim.
